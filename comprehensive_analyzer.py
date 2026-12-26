@@ -6,16 +6,7 @@ import numpy as np
 import random
 from datetime import datetime, timedelta
 
-# --- Import necessary libraries ---
-try:
-    import yfinance as yf
-    import pandas_ta as ta
-    # We need matplotlib for plotting our progress
-    import matplotlib.pyplot as plt
-except ImportError as e:
-    print(f"❌ A necessary library is missing: {e.name}")
-    print("Please ensure you are in your virtual environment and have run the pip install command.")
-    exit()
+import matplotlib.pyplot as plt
 
 # ==============================================================================
 # DATA PREPARATION (Reusing functions from our previous script)
@@ -47,7 +38,7 @@ def generate_mock_trades(num_trades=200):
     df = pd.DataFrame(trade_list)
     df['IsWin'] = (df['ExitPrice'] > df['EntryPrice'])
     df['HoldingDays'] = (df['ExitDate'] - df['EntryDate']).dt.days
-    print(f"✅ Generated {len(df)} mock trades.\n")
+    print(f"Generated {len(df)} mock trades.\n")
     return df
 
 # ==============================================================================
@@ -56,7 +47,7 @@ def generate_mock_trades(num_trades=200):
 
 def analyze_by_holding_period(df):
     """Analyzes win rate by long-term vs. short-term trades."""
-    print("\n--- 📊 1. Analysis by Holding Period ---")
+    print("\n--- 1. Analysis by Holding Period ---")
     threshold = 90  # Days
     df['TradeType'] = np.where(df['HoldingDays'] > threshold, 'Long-Term', 'Short-Term')
     
@@ -67,7 +58,7 @@ def analyze_by_holding_period(df):
 
 def analyze_by_sector(df):
     """Analyzes win rate by stock sector."""
-    print("\n--- 📊 2. Analysis by Sector ---")
+    print("\n--- 2. Analysis by Sector ---")
     
     analysis = df.groupby('Sector')['IsWin'].agg(['count', lambda x: x.mean() * 100])
     analysis.rename(columns={'<lambda_0>': 'WinRate (%)'}, inplace=True)
@@ -76,11 +67,11 @@ def analyze_by_sector(df):
 
 def analyze_by_trade_size(df):
     """Analyzes win rate by the financial size of the trade."""
-    print("\n--- 📊 3. Analysis by Trade Size ---")
+    print("\n--- 3. Analysis by Trade Size ---")
     df['TradeValue'] = df['EntryPrice'] * df['Quantity']
     
     bins = [0, 5000, 20000, np.inf]
-    labels = ['Small (< $5k)', 'Medium ($5k - $20k)', 'Large (> $20k)']
+    labels = ['Small (< $5k)', 'Medium ($5k to < $20k)', 'Large (>= $20k)']
     df['ValueCategory'] = pd.cut(df['TradeValue'], bins=bins, labels=labels, right=False)
     
     analysis = df.groupby('ValueCategory', observed=True)['IsWin'].agg(['count', lambda x: x.mean() * 100])
@@ -90,7 +81,7 @@ def analyze_by_trade_size(df):
 
 def analyze_by_trading_time(df):
     """Analyzes win rate by the day of the week."""
-    print("\n--- 📊 4. Analysis by Trading Time ---")
+    print("\n--- 4. Analysis by Trading Time ---")
     df['DayOfWeek'] = df['EntryDate'].dt.day_name()
     day_order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     
@@ -105,12 +96,13 @@ def analyze_by_trading_time(df):
 
 def analyze_progress_over_time(df):
     """Analyzes and plots rolling win rate to track progress."""
-    print("\n--- 📊 5. Analysis of Progress Over Time ---")
+    print("\n--- 5. Analysis of Progress Over Time ---")
     if len(df) < 20:
         print("Not enough trades to perform a rolling analysis (minimum 20 required).")
         return
 
-    df_sorted = df.sort_values('EntryDate').reset_index(drop=True)
+    # A trade contributes its outcome only once it has closed.
+    df_sorted = df.sort_values('ExitDate').reset_index(drop=True)
     
     # Calculate the win rate over the last 20 trades
     df_sorted['RollingWinRate'] = df_sorted['IsWin'].rolling(window=20).mean() * 100
@@ -121,11 +113,11 @@ def analyze_progress_over_time(df):
     plt.style.use('seaborn-v0_8-whitegrid')
     fig, ax = plt.subplots(figsize=(12, 6))
     
-    ax.plot(df_sorted['EntryDate'], df_sorted['RollingWinRate'], label='20-Trade Rolling Win Rate', color='royalblue')
+    ax.plot(df_sorted['ExitDate'], df_sorted['RollingWinRate'], label='20-Trade Rolling Win Rate', color='royalblue')
     ax.axhline(y=50, color='red', linestyle='--', label='50% Level')
     
     ax.set_title('Performance Trend Over Time', fontsize=16)
-    ax.set_xlabel('Date of Trade', fontsize=12)
+    ax.set_xlabel('Exit date', fontsize=12)
     ax.set_ylabel('Win Rate (%)', fontsize=12)
     ax.legend()
     ax.grid(True)
@@ -149,4 +141,4 @@ if __name__ == "__main__":
     analyze_by_trading_time(my_trades_df)
     analyze_progress_over_time(my_trades_df)
     
-    print("\n🎉🎉🎉 Comprehensive Analysis Finished! 🎉🎉🎉")
+    print("\nComprehensive analysis complete.")

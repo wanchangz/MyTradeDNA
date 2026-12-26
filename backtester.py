@@ -1,20 +1,19 @@
-# backtester.py (The Final, Perfected Version)
+"""Replay each ticker's trade log and compare combined equity with the S&P 500."""
 
-import pandas as pd
 import random
+from collections import defaultdict
 from datetime import datetime, timedelta
 
-try:
-    import yfinance as yf
-    from backtesting import Backtest, Strategy
-except ImportError:
-    print("❌ Critical library not found.")
-    print("Please ensure you are in your virtual environment and have run: pip install backtesting")
-    exit()
+import matplotlib.pyplot as plt
+import pandas as pd
+from backtesting import Backtest, Strategy
 
-# ==============================================================================
-# STEP 1: DATA GENERATION
-# ==============================================================================
+from market_data import download_prices
+
+BENCHMARK = '^GSPC'
+INITIAL_CASH = 100_000
+
+
 def generate_mock_trades(num_trades=100):
     """Generates a DataFrame of simulated trade records."""
     print("STEP 1: Generating mock trade data...")
@@ -24,123 +23,89 @@ def generate_mock_trades(num_trades=100):
         ticker = random.choice(TICKERS)
         entry_date = datetime(2022, 2, 1) + timedelta(days=random.randint(0, 365*2))
         exit_date = entry_date + timedelta(days=random.randint(5, 120))
-        trade_list.append({'Ticker': ticker, 'EntryDate': pd.to_datetime(entry_date).normalize(), 
+        trade_list.append({'Ticker': ticker, 'EntryDate': pd.to_datetime(entry_date).normalize(),
                            'ExitDate': pd.to_datetime(exit_date).normalize()})
     df = pd.DataFrame(trade_list)
-    print(f"✅ Generated {len(df)} mock trades.\n")
+    print(f"Generated {len(df)} mock trades.\n")
     return df
 
-# ==============================================================================
-# STEP 2: DEFINE THE TRADING STRATEGY
-# ==============================================================================
+
 class FromLogStrategy(Strategy):
-    trades_log = None 
-    
+    trades_log = None
+
     def init(self):
-        # A quick lookup for dates that have any trading activity
-        self.active_dates = set(self.trades_log['EntryDate']).union(set(self.trades_log['ExitDate']))
+        # Orders submitted in next() execute at the next session's open.
+        # Queue each dated order on the preceding bar, including weekend orders.
+        dates = self.data.index
+        self.entries = defaultdict(list)
+        for row in self.trades_log.itertuples():
+            entry = dates.searchsorted(pd.Timestamp(row.EntryDate).normalize())
+            exit_ = dates.searchsorted(pd.Timestamp(row.ExitDate).normalize())
+            if entry < 2 or exit_ >= len(dates):
+                raise ValueError(f"Insufficient price history for {row.Ticker}")
+            if exit_ <= entry:
+                raise ValueError("Exit must be on a later trading session than entry")
+            self.entries[dates[entry - 1]].append(dates[exit_ - 1])
 
     def next(self):
-        current_date = self.data.index[-1].normalize()
-        
-        # Only do something if today is an active trading day to improve performance
-        if current_date not in self.active_dates:
-            return
+        today = self.data.index[-1]
+        for trade in self.trades:
+            if trade.tag == today:
+                trade.close()
+        for exit_signal in self.entries.get(today, ()):
+            self.buy(size=0.1, tag=exit_signal)
 
-        # Iterate through each stock's data feed the strategy is aware of
-        for stock_data in self.datas:
-            ticker = stock_data._name
-            
-            # Check for SELL signals for this specific stock
-            sells_today = self.trades_log[(self.trades_log['ExitDate'] == current_date) & (self.trades_log['Ticker'] == ticker)]
-            if not sells_today.empty and stock_data.position:
-                self.position.close(data=stock_data)
-                print(f"{current_date.date()}: SELL {ticker}")
 
-            # Check for BUY signals
-            buys_today = self.trades_log[(self.trades_log['EntryDate'] == current_date) & (self.trades_log['Ticker'] == ticker)]
-            if not buys_today.empty:
-                if stock_data.position:
-                    self.position.close(data=stock_data)
-                self.buy(data=stock_data, size=0.1)
-                print(f"{current_date.date()}: BUY {ticker}")
+def replay(trades, prices):
+    """Allocate equal starting cash to each ticker, without cross-funding."""
+    if trades.empty:
+        raise ValueError("The trade log is empty")
+    benchmark = prices[BENCHMARK]['Close']
+    cash = INITIAL_CASH / trades['Ticker'].nunique()
+    reports = {}
+    curves = {}
+    for ticker, log in trades.groupby('Ticker'):
+        data = prices[ticker]
+        if not data.index.equals(benchmark.index):
+            raise ValueError(f"Trading sessions for {ticker} differ from the benchmark")
+        bt = Backtest(data, FromLogStrategy, cash=cash, commission=0.002)
+        stats = bt.run(trades_log=log)
+        if stats['# Trades'] != len(log):
+            raise ValueError(f"Some orders for {ticker} did not fill. Check cash and prices.")
+        reports[ticker] = stats
+        curves[ticker] = stats['_equity_curve']['Equity']
 
-# ==============================================================================
-# STEP 3: PREPARE DATA & RUN BACKTEST
-# ==============================================================================
+    equity = pd.DataFrame(curves).sum(axis=1)
+    comparison = pd.DataFrame({
+        'Portfolio': equity,
+        'S&P 500': INITIAL_CASH * benchmark / benchmark.iloc[0],
+    })
+    return comparison, reports
+
+
 def run_backtest(trades_df):
-    """Initializes and runs the backtest with the most robust data-handling."""
-    print("STEP 2: Preparing data and running backtest...")
-    
-    benchmark_ticker = '^GSPC'
-    all_tickers = trades_df['Ticker'].unique().tolist()
-    
-    print(f"  -> Downloading data for {len(all_tickers)} stocks + Benchmark ({benchmark_ticker})...")
-    
-    # Download all data into one single, multi-indexed dataframe
-    # This is efficient and ensures all data shares the same date index.
-    all_data_raw = yf.download(
-        all_tickers + [benchmark_ticker], 
-        start='2022-01-01', 
-        end='2025-12-31', 
-        auto_adjust=True, 
-        group_by='ticker' # Use group_by='ticker' for a predictable MultiIndex structure
-    )
-    
-    # --- The Final, Correct Way to Prepare Data Feeds ---
-    data_feeds_kwargs = {}
-    for ticker in all_tickers:
-        try:
-            # Extract columns for a single ticker
-            df = all_data_raw[ticker].copy()
-            df.rename(columns=str.capitalize, inplace=True)
-            
-            required_cols = ['Open', 'High', 'Low', 'Close', 'Volume']
-            if all(col in df.columns for col in required_cols):
-                 # Important: The key must be a valid Python variable name
-                 valid_key = ticker.replace('-', '_').replace('.', '_')
-                 data_feeds_kwargs[valid_key] = df[required_cols]
-            else:
-                 print(f"Warning: Skipping {ticker} due to missing required columns.")
-        except KeyError:
-            print(f"Warning: Could not find data for ticker '{ticker}' in downloaded data. Skipping.")
-    
-    # Prepare benchmark data separately
-    try:
-        benchmark_data = all_data_raw[benchmark_ticker].copy()
-        benchmark_data.rename(columns=str.capitalize, inplace=True)
-    except KeyError:
-        print(f"❌ Could not find benchmark data for {benchmark_ticker}. Cannot run backtest.")
-        return
+    if trades_df.empty:
+        raise ValueError("The trade log is empty")
+    tickers = trades_df['Ticker'].unique().tolist()
+    start = trades_df['EntryDate'].min() - timedelta(days=14)
+    end = trades_df['ExitDate'].max() + timedelta(days=10)
+    prices = download_prices([*tickers, BENCHMARK], start, end)
+    comparison, reports = replay(trades_df, prices)
+    metrics = ['# Trades', 'Return [%]', 'Max. Drawdown [%]', 'Sharpe Ratio', 'Sortino Ratio']
+    print(pd.DataFrame({ticker: stats[metrics] for ticker, stats in reports.items()}))
+    print("Cumulative returns")
+    print(comparison.iloc[-1] / INITIAL_CASH - 1)
+    daily = comparison.pct_change().dropna()
+    market = daily['S&P 500']
+    if market.var() > 0:
+        beta = daily['Portfolio'].cov(market) / market.var()
+        alpha = (daily['Portfolio'].mean() - beta * market.mean()) * 252
+        print(f"Portfolio beta {beta:.3f}, annualized alpha (zero risk-free rate) {alpha:.2%}")
+    comparison.plot(title='Mock trade log vs. S&P 500', ylabel='Equity (USD)')
+    plt.tight_layout()
+    plt.show()
+    return comparison, reports
 
-    if not data_feeds_kwargs:
-        print("❌ Could not prepare any stock data for backtesting.")
-        return
 
-    # Pass the generated trades to our strategy class
-    FromLogStrategy.trades_log = trades_df
-
-    # Initialize the backtest by unpacking the dictionary as keyword arguments
-    # e.g., Backtest(AAPL=df_aapl, MSFT=df_msft, ..., strategy=...)
-    bt = Backtest(
-        strategy=FromLogStrategy, 
-        cash=100_000,
-        commission=.002,
-        **data_feeds_kwargs
-    )
-    
-    stats = bt.run(benchmark=benchmark_data)
-    
-    print("\n--- 📈 PROFESSIONAL BACKTEST REPORT 📈 ---")
-    print(stats)
-    
-    print("\nDisplaying performance plot. Close the plot window to exit.")
-    bt.plot()
-
-# ==============================================================================
-# MAIN EXECUTION BLOCK
-# ==============================================================================
 if __name__ == "__main__":
-    my_trades = generate_mock_trades()
-    run_backtest(my_trades)
-    print("\n🎉🎉🎉 Backtest Finished! 🎉🎉🎉")
+    run_backtest(generate_mock_trades())

@@ -30,18 +30,18 @@ This project serves as a complete, end-to-end case study in building a Python da
     * **Progress Visualization:** Plots your rolling win-rate over time to track skill development.
 
 * **🧠 AI-Powered Prediction (`run_lstm_analysis.py`)**
-    * **Sequence Generation:** Transforms market state (price, volume, and dozens of technical indicators) into time-series sequences for deep learning.
+    * **Sequence Generation:** Transforms market state (price, volume, SMA, RSI and MACD) into time-series sequences for deep learning.
     * **LSTM Model:** Builds and trains a Long Short-Term Memory (LSTM) network, a model with "memory" designed to predict trade outcomes based on recent market patterns.
     * **Establishes a Baseline:** Provides a measurable deep learning benchmark that can be systematically improved.
 
 * **📊 Professional Backtesting vs. Market (`backtester.py`)**
-    * **Alpha and Beta:** Calculates your strategy's true Alpha (excess return vs. benchmark) and Beta (market volatility).
+    * **Alpha and Beta:** Estimates the combined portfolio’s daily return relationship to the S&P 500.
     * **Benchmark Comparison:** Visually plots your equity curve against a benchmark (e.g., S&P 500) to see exactly when and where you outperform or underperform.
-    * **Professional Metrics:** Automatically generates dozens of institutional-grade metrics like Sharpe Ratio, Sortino Ratio, Max Drawdown, and more.
+    * **Per-ticker metrics:** Reports the number of closed trades, return, maximum drawdown, Sharpe ratio and Sortino ratio.
 
 ## 🛠️ Tech Stack
 
-* **Core Language**: Python 3.11
+* **Core Language**: Python 3.12
 * **Data Handling**: Pandas, NumPy
 * **Market Data**: yfinance
 * **Technical Analysis**: pandas-ta
@@ -52,63 +52,46 @@ This project serves as a complete, end-to-end case study in building a Python da
 
 ## 🚀 Getting Started
 
-This project was developed and validated in a clean Python 3.11 virtual environment. Following these steps is highly recommended for a smooth experience.
+Use Python 3.12 for the dependency versions in `requirements.txt`.
 
-### Prerequisites
+```sh
+git clone https://github.com/wanchangz/MyTradeDNA.git
+cd MyTradeDNA
+python -m venv .venv
+# macOS and Linux
+source .venv/bin/activate
+# On Windows PowerShell use .\.venv\Scripts\Activate.ps1 instead
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
 
-* **Python 3.11** must be installed on your system. If you don't have it, you can install it via [Homebrew](https://brew.sh/) (`brew install python@3.11`) or from the official [Python website](https://www.python.org/downloads/).
-* **Git** for cloning the repository.
+The tests use synthetic prices and run offline. The three demos generate separate random trade logs. The LSTM and backtest need internet access to download historical prices through yfinance. None of these scripts connects to a brokerage account.
 
-### Installation & Setup
+### Performance summary
 
-1.  **Clone the repository:**
-    ```bash
-    git clone [https://github.com/Shuai-fa/MyTradeDNA.git](https://github.com/Shuai-fa/MyTradeDNA.git)
-    cd MyTradeDNA
-    ```
+```sh
+python comprehensive_analyzer.py
+```
 
-2.  **Create and activate a Python 3.11 virtual environment:**
-    *(This is the most critical step to ensure dependency compatibility)*
-    ```bash
-    # Create the virtual environment using your python3.11 installation
-    python3.11 -m venv venv
+The four tables group simulated trades by holding period, sector, size and entry weekday. The rolling chart counts each outcome when the trade closes.
 
-    # Activate the environment (on macOS/Linux)
-    source venv/bin/activate
-    ```
-    Upon successful activation, your terminal prompt will be prefixed with `(venv)`.
+### LSTM experiment
 
-3.  **Install all dependencies:**
-    Inside the activated `(venv)` environment, run the following command to install all required libraries.
-    ```bash
-    # Upgrade pip first
-    python -m pip install --upgrade pip
+```sh
+python run_lstm_analysis.py
+```
 
-    # Install all required libraries
-    python -m pip install pandas numpy yfinance pandas_ta scikit-learn tensorflow matplotlib backtesting
-    ```
+Each sequence contains 30 trading sessions ending before entry. The most recent quarter of entries serves as the test set. Training excludes trades still open at the split, and the scaler learns from training sequences only. The demo generates winning and losing labels at random, so accuracy on this data does not measure a market signal.
 
-### Usage
+### Backtest against the S&P 500
 
-You can now run any of the three main analysis modules. Make sure your `(venv)` is active.
+```sh
+python backtester.py
+```
 
-* **To run the comprehensive performance analysis:**
-    ```bash
-    python comprehensive_analyzer.py
-    ```
-    *This will print 4 analytical reports to the console and display a pop-up chart showing your performance trend.*
+The simulator starts with $100,000 divided equally among tickers. Each ticker runs independently in Backtesting.py. Orders use 10% of the ticker’s available buying power, with a 0.2% commission per side. Each trade closes on its own exit date. Orders execute at the open on the requested date or the next trading session when markets are closed. An incomplete download or unfilled order stops the report.
 
-* **To train the LSTM deep learning model:**
-    ```bash
-    python run_lstm_analysis.py
-    ```
-    *This will print the model's architecture and begin the training process, which may take several minutes.*
-
-* **To run the professional backtest against the S&P 500:**
-    ```bash
-    python backtester.py
-    ```
-    *This will print professional quantitative metrics to the console and display an interactive plot comparing your strategy's equity curve to the benchmark.*
+Daily account values are added together and plotted against the S&P 500, rebased to the same initial amount. Beta uses daily return covariance divided by benchmark variance. Alpha is the mean daily return residual multiplied by 252, assuming a zero risk-free rate. Per-ticker performance statistics appear in the terminal.
 
 ## 🗺️ Roadmap
 
@@ -119,4 +102,4 @@ You can now run any of the three main analysis modules. Make sure your `(venv)` 
 
 ## 📄 License
 
-Distributed under the MIT License. See `LICENSE` for more information.
+Distributed under the MIT License.

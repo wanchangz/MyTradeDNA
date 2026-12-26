@@ -1,0 +1,9 @@
+# Use Python 3.12. These versions support the same NumPy 2.2 series.
+numpy>=2.2.6,<2.3
+pandas>=2.3.2,<3
+yfinance>=0.2.64,<0.3
+pandas-ta==0.4.71b0
+scikit-learn>=1.6,<2
+tensorflow>=2.20,<2.21
+matplotlib>=3.10,<4
+backtesting>=0.6.5,<0.7

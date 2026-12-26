@@ -1,28 +1,15 @@
-# run_lstm_analysis.py (Final Running Version)
-# This version is confirmed to be free of all previously identified bugs.
+"""Train an illustrative LSTM on pre-entry data for simulated trades."""
 
-import pandas as pd
-import numpy as np
 import random
 from datetime import datetime, timedelta
 
-# --- Import necessary libraries ---
-try:
-    import yfinance as yf
-    import pandas_ta as ta
-    from sklearn.model_selection import train_test_split
-    import tensorflow as tf
-    from tensorflow.keras.models import Sequential
-    from tensorflow.keras.layers import LSTM, Dense, Dropout, Input
-    from sklearn.preprocessing import StandardScaler
-except ImportError as e:
-    print(f"❌ A necessary library is missing: {e.name}")
-    print("Please ensure you are in your virtual environment and have run the pip install command.")
-    exit()
+import numpy as np
+import pandas as pd
+from sklearn.preprocessing import StandardScaler
 
-# ==============================================================================
-# STEP 1: DATA GENERATION
-# ==============================================================================
+from market_data import download_prices
+
+
 def generate_mock_trades(num_trades=200):
     """Generates a DataFrame of simulated trade records."""
     print("STEP 1: Generating mock trade data...")
@@ -40,110 +27,75 @@ def generate_mock_trades(num_trades=200):
         trade_list.append({'Ticker': ticker, 'EntryDate': entry_date, 'ExitDate': exit_date, 'EntryPrice': entry_price, 'ExitPrice': exit_price})
     df = pd.DataFrame(trade_list)
     df['IsWin'] = (df['ExitPrice'] > df['EntryPrice'])
-    print(f"✅ Generated {len(df)} mock trades.\n")
+    print(f"Generated {len(df)} mock trades.\n")
     return df
 
-# ==============================================================================
-# STEP 2: FEATURE ENGINEERING
-# ==============================================================================
+
 def get_full_market_data(trades_df):
-    """Gets all historical market data with robust TA feature calculation."""
-    print("STEP 2: Downloading and preparing market data...")
-    unique_tickers = trades_df['Ticker'].unique().tolist()
-    start_date = "2022-01-01"
-    end_date = trades_df['EntryDate'].max() + timedelta(days=1)
-    
-    all_market_data = []
-    print(f"  -> Processing data for {len(unique_tickers)} tickers...")
-    for ticker in unique_tickers:
-        market_data = yf.download(ticker, start=start_date, end=end_date, auto_adjust=True, progress=False, threads=False)
-        if market_data.empty: continue
-        
-        market_data.rename(columns=str.lower, inplace=True)
-        if 'close' not in market_data.columns: continue
-        
-        # Using robust, individual TA calculations
-        market_data.ta.sma(length=50, append=True)
-        market_data.ta.sma(length=200, append=True)
-        market_data.ta.rsi(length=14, append=True)
-        market_data.ta.macd(append=True)
-        
-        market_data['Ticker'] = ticker
-        all_market_data.append(market_data)
+    """Compute trailing indicators per ticker. Scaling happens after the split."""
+    import pandas_ta as ta
 
-    if not all_market_data: return None
-    
-    full_data = pd.concat(all_market_data)
-    
-    # Drop NaNs created by TA indicators here, AFTER all data is combined
-    full_data.dropna(inplace=True)
-    
-    # Scale numeric features for better neural network performance
-    # Important: Select only numeric columns for scaling
-    numeric_cols = full_data.select_dtypes(include=np.number).columns
-    if len(numeric_cols) > 0:
-        scaler = StandardScaler()
-        full_data[numeric_cols] = scaler.fit_transform(full_data[numeric_cols])
-    
-    print("✅ Full market data with features is ready.\n")
-    return full_data.reset_index()
+    start = trades_df['EntryDate'].min() - timedelta(days=400)
+    end = trades_df['EntryDate'].max() + timedelta(days=1)
+    prices = download_prices(trades_df['Ticker'].unique(), start, end)
+    frames = []
+    for ticker, frame in prices.items():
+        if len(frame) < 200:
+            raise ValueError(f"Need at least 200 market sessions for {ticker}")
+        close = frame['Close']
+        indicators = [ta.sma(close, length=50), ta.sma(close, length=200),
+                      ta.rsi(close, length=14), ta.macd(close)]
+        features = pd.concat([frame, *indicators], axis=1).dropna()
+        features['Ticker'] = ticker
+        frames.append(features)
+    return pd.concat(frames).rename_axis('Date').reset_index()
 
-# ==============================================================================
-# STEP 3: DATA PREPARATION FOR LSTM
-# ==============================================================================
+
 def create_sequences(trades_df, market_df, sequence_length=30):
-    """Creates sequences of historical data leading up to each trade."""
-    print(f"STEP 3: Creating data sequences of length {sequence_length}...")
-    
-    X_sequences, y_outcomes = [], []
-    
-    # Define feature columns here, after TA calculation
-    feature_cols = [col for col in market_df.columns if col not in ['Ticker', 'Date']]
-    
-    # We now expect market_df to be clean of NaNs from the previous step
-    market_groups = market_df.set_index('Date').groupby('Ticker')
+    """Only use closes strictly before entry, even for weekend entry dates."""
+    groups = {
+        ticker: group.drop(columns='Ticker').set_index('Date').sort_index()
+        for ticker, group in market_df.groupby('Ticker')
+    }
+    sequences, labels = [], []
+    for trade in trades_df.itertuples():
+        market = groups.get(trade.Ticker)
+        if market is None:
+            raise ValueError(f"No market features for {trade.Ticker}")
+        entry = pd.Timestamp(trade.EntryDate).normalize()
+        end = market.index.searchsorted(entry, side='left')
+        if end >= sequence_length:
+            sequences.append(market.iloc[end-sequence_length:end].to_numpy(dtype=np.float32))
+            labels.append(trade.IsWin)
+    if not sequences:
+        raise ValueError("No complete pre-entry sequences. Check the price history.")
+    return np.stack(sequences), np.asarray(labels, dtype=np.float32)
 
-    for _, trade in trades_df.iterrows():
-        try:
-            stock_market_data = market_groups.get_group(trade['Ticker'])
-            end_idx_timestamp = pd.to_datetime(trade['EntryDate']).normalize()
-            
-            end_idx_loc = stock_market_data.index.get_loc(end_idx_timestamp, method='pad')
-            start_idx_loc = end_idx_loc - sequence_length
-            
-            if start_idx_loc >= 0:
-                sequence = stock_market_data.iloc[start_idx_loc:end_idx_loc][feature_cols].values
-                if sequence.shape[0] == sequence_length:
-                    X_sequences.append(sequence)
-                    y_outcomes.append(trade['IsWin'])
-        except KeyError:
-            # This can happen if a trade date has no preceding market data after cleaning
-            continue
-            
-    if not X_sequences:
-        print("❌ Could not create any sequences. Check data ranges or if too much data was dropped.")
-        return None, None
-        
-    print(f"✅ Created {len(X_sequences)} sequences.\n")
-    return np.array(X_sequences), np.array(y_outcomes)
 
-# ==============================================================================
-# STEP 4: LSTM MODEL TRAINING & EVALUATION
-# ==============================================================================
-def train_and_evaluate_lstm(X, y):
-    """Builds, trains, and evaluates the LSTM model."""
-    print("STEP 4: Building and training LSTM model...")
-    
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.25, random_state=42, stratify=y)
-    
-    if len(X_train) == 0:
-        print("❌ Not enough data to train the model after splitting. Try generating more trades.")
-        return
+def prepare_datasets(trades, market, sequence_length=30):
+    """Hold out recent entries and exclude training trades still open at cutoff."""
+    if trades.empty:
+        raise ValueError("The trade log is empty")
+    cutoff = trades['EntryDate'].sort_values().iloc[int(len(trades) * 0.75)]
+    train = trades[(trades['EntryDate'] < cutoff) & (trades['ExitDate'] < cutoff)]
+    test = trades[trades['EntryDate'] >= cutoff]
+    X_train, y_train = create_sequences(train, market, sequence_length)
+    X_test, y_test = create_sequences(test, market, sequence_length)
+    n_features = X_train.shape[-1]
+    scaler = StandardScaler().fit(X_train.reshape(-1, n_features))
+    X_train = scaler.transform(X_train.reshape(-1, n_features)).reshape(X_train.shape)
+    X_test = scaler.transform(X_test.reshape(-1, n_features)).reshape(X_test.shape)
+    return X_train, X_test, y_train, y_test
 
-    _ , sequence_length, num_features = X_train.shape
-    
+
+def train_and_evaluate_lstm(trades, market, epochs=15):
+    from tensorflow.keras.models import Sequential
+    from tensorflow.keras.layers import LSTM, Dense, Dropout, Input
+
+    X_train, X_test, y_train, y_test = prepare_datasets(trades, market)
+    print(f"Training on {len(y_train)} closed trades, testing on {len(y_test)} later entries.")
     model = Sequential([
-        Input(shape=(sequence_length, num_features)),
+        Input(shape=X_train.shape[1:]),
         LSTM(units=50, return_sequences=True),
         Dropout(0.2),
         LSTM(units=50),
@@ -151,28 +103,14 @@ def train_and_evaluate_lstm(X, y):
         Dense(units=25, activation='relu'),
         Dense(units=1, activation='sigmoid')
     ])
-    
     model.compile(optimizer='adam', loss='binary_crossentropy', metrics=['accuracy'])
     model.summary()
-    
-    print("\nTraining model... (This may take a few minutes)")
-    model.fit(X_train, y_train, epochs=15, batch_size=16, validation_split=0.1, verbose=1)
-    
-    loss, accuracy = model.evaluate(X_test, y_test, verbose=0)
-    
-    print("\n--- 🤖 DEEP LEARNING MODEL PERFORMANCE REPORT 🤖 ---")
-    print(f"Model Accuracy on Test Data: {accuracy * 100:.2f}%")
+    model.fit(X_train, y_train, epochs=epochs, batch_size=16, verbose=2)
+    _, accuracy = model.evaluate(X_test, y_test, verbose=0)
+    print(f"Accuracy on simulated outcomes for later entries {accuracy:.2%}")
+    return accuracy
 
-# ==============================================================================
-# MAIN EXECUTION BLOCK
-# ==============================================================================
+
 if __name__ == "__main__":
     my_trades = generate_mock_trades()
-    full_market_data = get_full_market_data(my_trades)
-    
-    if full_market_data is not None:
-        X, y = create_sequences(my_trades, full_market_data)
-        if X is not None and y is not None:
-            train_and_evaluate_lstm(X, y)
-            
-    print("\n🎉🎉🎉 Pipeline finished! 🎉🎉🎉")
+    train_and_evaluate_lstm(my_trades, get_full_market_data(my_trades))
